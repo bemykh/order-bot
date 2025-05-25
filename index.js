@@ -477,18 +477,18 @@ client.on('interactionCreate', async (interaction) => {
       const orderId = `ORDER${String(orderCounter).padStart(4, '0')}`;
       orderOwners.set(orderId, interaction.user.id);
 
-      const embed = new EmbedBuilder()
+      // Embed สำหรับ worker channel (งานว่าง)
+      const workerEmbed = new EmbedBuilder()
         .setTitle(`🎉 งานใหม่จาก ${interaction.user.username}`)
         .setDescription(`ประเภทงาน: ${jobType}\nรายละเอียด: ${jobDetail}`)
         .setColor(0x00AE86)
         .setFooter({ text: orderId });
 
-      // ส่ง embed งานไปที่ worker channel (JOB_CHANNEL_ID) โดยไม่มีปุ่มยกเลิก
       const workerRow = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(`accept_${orderId}`).setLabel('✅ รับงานนี้').setStyle(ButtonStyle.Success)
       );
       const jobChannel = await client.channels.fetch(process.env.JOB_CHANNEL_ID);
-      const workerMsg = await jobChannel.send({ embeds: [embed], components: [workerRow] });
+      const workerMsg = await jobChannel.send({ embeds: [workerEmbed], components: [workerRow] });
 
       // ส่ง embed งาน (พร้อมปุ่มยกเลิก) ไป DM ลูกค้า
       const cancelRow = new ActionRowBuilder().addComponents(
@@ -496,17 +496,32 @@ client.on('interactionCreate', async (interaction) => {
       );
       try {
         const user = await client.users.fetch(interaction.user.id);
-        const dmMsg = await user.send({ embeds: [embed], components: [cancelRow] });
-        // เก็บ message object ของ DM ลูกค้าไว้สำหรับยกเลิก
+        const dmMsg = await user.send({ embeds: [workerEmbed], components: [cancelRow] });
         orderMessages.set(orderId, workerMsg); // สำหรับ worker channel (งานว่าง)
         orderMessages.set(`${orderId}_dm`, dmMsg); // สำหรับ DM ลูกค้า (ยกเลิก)
         saveOrderMessages();
-        await interaction.reply({ content: `✅ สั่งงานเรียบร้อยแล้ว งาน ID: ${orderId}\nตรวจสอบรายละเอียดและยกเลิกงานได้ใน DM`, ephemeral: true });
+        // แจ้งลูกค้าด้วย embed แบบ ephemeral (เห็นคนเดียว)
+        await interaction.reply({
+          embeds: [
+            new EmbedBuilder()
+              .setTitle('✅ สั่งงานเรียบร้อยแล้ว')
+              .setDescription(`งาน ID: ${orderId}\nตรวจสอบรายละเอียดและยกเลิกงานได้ใน DM ของคุณ\n\nหากต้องการเช็คสถานะงาน ให้ใช้ปุ่ม "เช็คสถานะงานของฉัน"`)
+              .setColor(0x00AE86)
+          ],
+          ephemeral: true
+        });
       } catch {
-        // ถ้า DM ไม่ได้ ให้แจ้งเตือน
         orderMessages.set(orderId, workerMsg);
         saveOrderMessages();
-        await interaction.reply({ content: `✅ สั่งงานเรียบร้อยแล้ว งาน ID: ${orderId}\n(ไม่สามารถส่ง DM ได้)`, ephemeral: true });
+        await interaction.reply({
+          embeds: [
+            new EmbedBuilder()
+              .setTitle('✅ สั่งงานเรียบร้อยแล้ว')
+              .setDescription(`งาน ID: ${orderId}\n(ไม่สามารถส่ง DM ได้)\n\nหากต้องการเช็คสถานะงาน ให้ใช้ปุ่ม "เช็คสถานะงานของฉัน"`)
+              .setColor(0x00AE86)
+          ],
+          ephemeral: true
+        });
       }
     }
 
