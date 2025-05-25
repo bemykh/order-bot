@@ -291,7 +291,20 @@ client.on('interactionCreate', async (interaction) => {
       if (action === 'accept') {
         await interaction.deferReply({ ephemeral: true });
         if (activeOrders.has(orderId)) {
-          return interaction.editReply({ content: '❌ งานนี้มีคนรับไปแล้ว' });
+          // --- ปิดปุ่มรับงานใน message ด้วย ---
+          const msg = orderMessages.get(orderId);
+          if (msg && msg.components?.length > 0) {
+            const row = new ActionRowBuilder().addComponents(
+              msg.components[0].components.map(btn =>
+                btn.customId === `accept_${orderId}`
+                  ? ButtonBuilder.from(btn).setDisabled(true)
+                  : btn
+              )
+            );
+            await msg.edit({ components: [row] });
+          }
+          // --- จบปิดปุ่ม ---
+          return interaction.editReply({ content: '❌ งานนี้มีคนรับไปแล้ว' }); // ต้อง return ทันที
         }
         // --- เพิ่มดึง guild และ role ---
         const guild = client.guilds.cache.get(interaction.guildId || process.env.GUILD_ID);
@@ -369,9 +382,11 @@ client.on('interactionCreate', async (interaction) => {
       if (action === 'confirm') {
         const msg = orderMessages.get(orderId);
         if (msg && msg.embeds && msg.embeds.length > 0) {
-          const embed = msg.embeds[0];
+          // --- แก้ไขตรงนี้ ---
+          const embed = EmbedBuilder.from(msg.embeds[0]);
           embed.data.fields = embed.data.fields.map(f =>
-            f.name === 'สถานะ' ? { name: 'สถานะ', value: '🟢 แอดมินยืนยันการชำระเงินแล้ว' } : f);
+            f.name === 'สถานะ' ? { name: 'สถานะ', value: '🟢 แอดมินยืนยันการชำระเงินแล้ว' } : f
+          );
 
           // ป้องกัน error: ตรวจสอบว่ามี originalRow ก่อน
           const originalRow = msg.components?.[0];
@@ -398,7 +413,7 @@ client.on('interactionCreate', async (interaction) => {
             await msg.edit({ embeds: [embed], components: [newRow] });
           }
         }
-        return interaction.reply({ content: '✅ ยืนยันการชำระเงินแล้ว', ephemeral: true });
+        return interaction.reply({ content: '✅ ยืนยันการชำระเงินแล้ว', ephemeral: true }); // ต้อง return ทันที
       }
 
       if (action === 'done') {
@@ -548,24 +563,28 @@ client.on('interactionCreate', async (interaction) => {
       if (interaction.customId === 'check_available') {
         // คำสั่งนี้จะส่งไปยัง JOB_CHANNEL_ID
         const jobChannel = await client.channels.fetch(process.env.JOB_CHANNEL_ID);
-        const messages = await jobChannel.messages.fetch({ limit: 5 });
+        const messages = await jobChannel.messages.fetch({ limit: 20 });
 
         const embeds = [];
         for (const msg of messages.values()) {
           if (!msg.embeds || msg.embeds.length === 0) continue;
-          const embed = msg.embeds[0];
-          const orderId = embed.title?.split(' ')[1];
-          if (orderId) {
-            const ownerId = orderOwners.get(orderId);
-            const isTaken = activeOrders.has(orderId);
-            const status = isTaken ? 'มีคนรับแล้ว' : 'ยังไม่มีคนรับ';
+          // --- แก้ไขตรงนี้ ---
+          const embed = EmbedBuilder.from(msg.embeds[0]);
+          const orderId = embed.footer?.text;
+          // --- เฉพาะงานที่ยังไม่มีคนรับเท่านั้น ---
+          if (!orderId || activeOrders.has(orderId)) continue;
+          const ownerId = orderOwners.get(orderId);
+          const status = 'ยังไม่มีคนรับ';
 
-            embed.fields.push(
-              { name: 'ผู้ว่าจ้าง', value: ownerId ? `<@${ownerId}>` : 'ไม่ระบุ', inline: true },
-              { name: 'สถานะ', value: status, inline: true }
-            );
-            embeds.push(embed);
-          }
+          // Clone embed เพื่อไม่แก้ไขต้นฉบับ
+          const newEmbed = EmbedBuilder.from(embed);
+          // ลบ field เดิมที่ชื่อ 'ผู้ว่าจ้าง' และ 'สถานะ'
+          newEmbed.data.fields = (newEmbed.data.fields || []).filter(f => !['ผู้ว่าจ้าง', 'สถานะ'].includes(f.name));
+          newEmbed.addFields(
+            { name: 'ผู้ว่าจ้าง', value: ownerId ? `<@${ownerId}>` : 'ไม่ระบุ', inline: true },
+            { name: 'สถานะ', value: status, inline: true }
+          );
+          embeds.push(newEmbed);
         }
 
         if (embeds.length === 0) {
@@ -573,6 +592,7 @@ client.on('interactionCreate', async (interaction) => {
         }
 
         await interaction.reply({ embeds, ephemeral: true });
+        return; // ต้อง return ทันที
       }
     }
 
