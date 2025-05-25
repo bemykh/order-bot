@@ -612,11 +612,11 @@ client.on('interactionCreate', async (interaction) => {
         const jobDetail = interaction.fields.getTextInputValue('job_detail');
 
         orderCounter++;
-        saveOrderCounter(orderCounter); // <-- save ทุกครั้งที่เพิ่ม order ใหม่
+        saveOrderCounter(orderCounter);
 
         const orderId = `ORDER${String(orderCounter).padStart(4, '0')}`;
         orderOwners.set(orderId, interaction.user.id);
-        saveOrderOwners(); // <-- เพิ่มตรงนี้
+        saveOrderOwners();
 
         // Embed สำหรับ worker channel (งานว่าง)
         const workerEmbed = new EmbedBuilder()
@@ -636,13 +636,22 @@ client.on('interactionCreate', async (interaction) => {
         const cancelRow = new ActionRowBuilder().addComponents(
           new ButtonBuilder().setCustomId(`cancel_${orderId}`).setLabel('❌ ยกเลิกงาน').setStyle(ButtonStyle.Danger)
         );
+        let dmMsg = null;
         try {
           const user = await client.users.fetch(interaction.user.id);
-          const dmMsg = await user.send({ embeds: [workerEmbed], components: [cancelRow] });
-          orderMessages.set(orderId, workerMsg); // สำหรับ worker channel (งานว่าง)
-          orderMessages.set(`${orderId}_dm`, dmMsg); // สำหรับ DM ลูกค้า (ยกเลิก)
-          saveOrderMessages(); // <-- เพิ่มตรงนี้
-          // แจ้งลูกค้าด้วย embed แบบ ephemeral (เห็นคนเดียว)
+          dmMsg = await user.send({ embeds: [workerEmbed], components: [cancelRow] });
+        } catch {
+          // DM ไม่ได้ ไม่เป็นไร
+        }
+        // --- บันทึกลง json ทุกกรณี ---
+        orderMessages.set(orderId, workerMsg); // สำหรับ worker channel (งานว่าง)
+        if (dmMsg) orderMessages.set(`${orderId}_dm`, dmMsg); // สำหรับ DM ลูกค้า (ยกเลิก)
+        saveOrderMessages();
+        saveOrderOwners();
+        // --- จบ ---
+
+        // แจ้งลูกค้าด้วย embed แบบ ephemeral (เห็นคนเดียว)
+        if (dmMsg) {
           await interaction.reply({
             embeds: [
               new EmbedBuilder()
@@ -652,12 +661,7 @@ client.on('interactionCreate', async (interaction) => {
             ],
             ephemeral: true
           });
-        } catch {
-          orderMessages.set(orderId, workerMsg);
-          // --- เพิ่ม saveOrderOwners() ตรงนี้ ---
-          saveOrderMessages();
-          saveOrderOwners();
-          // --- จบเพิ่ม ---
+        } else {
           await interaction.reply({
             embeds: [
               new EmbedBuilder()
@@ -668,6 +672,7 @@ client.on('interactionCreate', async (interaction) => {
             ephemeral: true
           });
         }
+        return;
       }
 
       if (interaction.customId === 'worker_apply_modal') {
