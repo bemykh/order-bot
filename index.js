@@ -242,15 +242,20 @@ client.on('interactionCreate', async (interaction) => {
     }
 
     if (action === 'cancel') {
-      const msg = orderMessages.get(orderId);
-      if (!msg || orderOwners.get(orderId) !== interaction.user.id) {
+      // ปุ่มนี้จะกดได้เฉพาะใน DM ลูกค้า
+      const dmMsg = orderMessages.get(`${orderId}_dm`);
+      if (!dmMsg || orderOwners.get(orderId) !== interaction.user.id) {
         return interaction.reply({ content: '❌ คุณไม่มีสิทธิ์ยกเลิกงานนี้', ephemeral: true });
       }
       if (activeOrders.has(orderId)) {
         return interaction.reply({ content: '❌ งานนี้มีคนรับไปแล้ว ยกเลิกไม่ได้', ephemeral: true });
       }
-      await msg.delete().catch(() => null);
+      // ลบข้อความใน worker channel ด้วย
+      const workerMsg = orderMessages.get(orderId);
+      if (workerMsg) await workerMsg.delete().catch(() => null);
+      await dmMsg.delete().catch(() => null);
       orderMessages.delete(orderId);
+      orderMessages.delete(`${orderId}_dm`);
       clearTimeout(orderTimers.get(orderId));
       return interaction.reply({ content: `✅ ยกเลิกงาน ${orderId} เรียบร้อยแล้ว`, ephemeral: true });
     }
@@ -478,18 +483,31 @@ client.on('interactionCreate', async (interaction) => {
         .setColor(0x00AE86)
         .setFooter({ text: orderId });
 
-      const row = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`accept_${orderId}`).setLabel('✅ รับงานนี้').setStyle(ButtonStyle.Success),
+      // ส่ง embed งานไปที่ worker channel (JOB_CHANNEL_ID) โดยไม่มีปุ่มยกเลิก
+      const workerRow = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`accept_${orderId}`).setLabel('✅ รับงานนี้').setStyle(ButtonStyle.Success)
+      );
+      const jobChannel = await client.channels.fetch(process.env.JOB_CHANNEL_ID);
+      const workerMsg = await jobChannel.send({ embeds: [embed], components: [workerRow] });
+
+      // ส่ง embed งาน (พร้อมปุ่มยกเลิก) ไป DM ลูกค้า
+      const cancelRow = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(`cancel_${orderId}`).setLabel('❌ ยกเลิกงาน').setStyle(ButtonStyle.Danger)
       );
-
-      const customerChannel = await client.channels.fetch(process.env.ORDER_CHANNEL_ID);
-      const message = await customerChannel.send({ embeds: [embed], components: [row] });
-
-      orderMessages.set(orderId, message);
-      saveOrderMessages();
-
-      await interaction.reply({ content: `✅ สั่งงานเรียบร้อยแล้ว งาน ID: ${orderId}`, ephemeral: true });
+      try {
+        const user = await client.users.fetch(interaction.user.id);
+        const dmMsg = await user.send({ embeds: [embed], components: [cancelRow] });
+        // เก็บ message object ของ DM ลูกค้าไว้สำหรับยกเลิก
+        orderMessages.set(orderId, workerMsg); // สำหรับ worker channel (งานว่าง)
+        orderMessages.set(`${orderId}_dm`, dmMsg); // สำหรับ DM ลูกค้า (ยกเลิก)
+        saveOrderMessages();
+        await interaction.reply({ content: `✅ สั่งงานเรียบร้อยแล้ว งาน ID: ${orderId}\nตรวจสอบรายละเอียดและยกเลิกงานได้ใน DM`, ephemeral: true });
+      } catch {
+        // ถ้า DM ไม่ได้ ให้แจ้งเตือน
+        orderMessages.set(orderId, workerMsg);
+        saveOrderMessages();
+        await interaction.reply({ content: `✅ สั่งงานเรียบร้อยแล้ว งาน ID: ${orderId}\n(ไม่สามารถส่ง DM ได้)`, ephemeral: true });
+      }
     }
 
     if (interaction.customId === 'worker_apply_modal') {
