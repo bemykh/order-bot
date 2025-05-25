@@ -281,6 +281,9 @@ client.on('interactionCreate', async (interaction) => {
         await dmMsg.delete().catch(() => null);
         orderMessages.delete(orderId);
         orderMessages.delete(`${orderId}_dm`);
+        saveOrderMessages();
+        orderOwners.delete(orderId);
+        saveOrderOwners();
         clearTimeout(orderTimers.get(orderId));
         if (!interaction.replied && !interaction.deferred) {
           await interaction.reply({ content: `✅ ยกเลิกงาน ${orderId} เรียบร้อยแล้ว`, ephemeral: true });
@@ -331,8 +334,7 @@ client.on('interactionCreate', async (interaction) => {
           { name: 'ผู้รับงาน', value: `<@${interaction.user.id}>`, inline: false }
         );
         await message.edit({ embeds: [embed] });
-        saveOrderMessages();
-        // --- จบอัปเดต embed ---
+        saveOrderMessages(); // <-- ยืนยันการ save ทุกครั้งที่แก้ไข message
 
         // --- เพิ่มให้ลูกค้ายกเลิกไม่ได้หลังมีคนรับ ---
         // (ไม่ต้องแก้ไขตรงนี้ เพราะปุ่ม cancel เช็ค activeOrders อยู่แล้ว)
@@ -454,15 +456,15 @@ client.on('interactionCreate', async (interaction) => {
             embedData: embed.data,
             finishedAt: Date.now()
           });
-          saveFinishedOrders();
+          saveFinishedOrders(); // <-- เพิ่มตรงนี้
           // --- จบเพิ่ม finishedOrders ---
         }
         activeOrders.delete(orderId);
         orderMessages.delete(orderId);
         orderMessages.delete(`${orderId}_dm`);
+        saveOrderMessages(); // <-- เพิ่มตรงนี้
         orderOwners.delete(orderId);
-        saveOrderMessages();
-        saveOrderOwners();
+        saveOrderOwners(); // <-- เพิ่มตรงนี้
         // *** ไม่ต้องลดหรือ reset orderCounter ***
         // *** ไม่ต้องแก้ไขไฟล์ orderCounter.json ตรงนี้ ***
         return interaction.reply({ content: '✅ งานเสร็จสมบูรณ์', ephemeral: true });
@@ -562,6 +564,12 @@ client.on('interactionCreate', async (interaction) => {
       }
 
       if (interaction.customId === 'check_available') {
+        // --- เพิ่มเช็ค role worker ---
+        if (!interaction.member.roles.cache.has(process.env.WORKER_ROLE_ID)) {
+          return interaction.reply({ content: '❌ เฉพาะผู้รับจ้างที่ได้รับอนุมัติเท่านั้นจึงจะสามารถดูงานที่ยังไม่มีคนรับได้', ephemeral: true });
+        }
+        // --- จบเพิ่ม ---
+
         // คำสั่งนี้จะส่งไปยัง JOB_CHANNEL_ID
         const jobChannel = await client.channels.fetch(process.env.JOB_CHANNEL_ID);
         const messages = await jobChannel.messages.fetch({ limit: 20 });
@@ -604,10 +612,11 @@ client.on('interactionCreate', async (interaction) => {
         const jobDetail = interaction.fields.getTextInputValue('job_detail');
 
         orderCounter++;
-        saveOrderCounter(orderCounter);
+        saveOrderCounter(orderCounter); // <-- save ทุกครั้งที่เพิ่ม order ใหม่
 
         const orderId = `ORDER${String(orderCounter).padStart(4, '0')}`;
         orderOwners.set(orderId, interaction.user.id);
+        saveOrderOwners(); // <-- เพิ่มตรงนี้
 
         // Embed สำหรับ worker channel (งานว่าง)
         const workerEmbed = new EmbedBuilder()
@@ -632,10 +641,7 @@ client.on('interactionCreate', async (interaction) => {
           const dmMsg = await user.send({ embeds: [workerEmbed], components: [cancelRow] });
           orderMessages.set(orderId, workerMsg); // สำหรับ worker channel (งานว่าง)
           orderMessages.set(`${orderId}_dm`, dmMsg); // สำหรับ DM ลูกค้า (ยกเลิก)
-          // --- เพิ่ม saveOrderOwners() ตรงนี้ ---
-          saveOrderMessages();
-          saveOrderOwners();
-          // --- จบเพิ่ม ---
+          saveOrderMessages(); // <-- เพิ่มตรงนี้
           // แจ้งลูกค้าด้วย embed แบบ ephemeral (เห็นคนเดียว)
           await interaction.reply({
             embeds: [
