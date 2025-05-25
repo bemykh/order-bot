@@ -82,8 +82,26 @@ function saveOrderOwners() {
   fs.writeFileSync(ownerStoragePath, JSON.stringify(plain, null, 2));
 }
 
+const finishedOrdersPath = './finishedOrders.json';
+const finishedOrders = []; // Array of { orderId, ownerId, embedData, finishedAt }
+
+function loadFinishedOrders() {
+  try {
+    const raw = fs.readFileSync(finishedOrdersPath, 'utf-8');
+    const arr = JSON.parse(raw);
+    finishedOrders.length = 0;
+    finishedOrders.push(...arr);
+  } catch {
+    // ไม่มีไฟล์ ไม่เป็นไร
+  }
+}
+function saveFinishedOrders() {
+  fs.writeFileSync(finishedOrdersPath, JSON.stringify(finishedOrders, null, 2));
+}
+
 loadOrderMessages();
 loadOrderOwners();
+loadFinishedOrders();
 
 client.once('ready', async () => {
   setInterval(async () => {
@@ -274,23 +292,9 @@ client.on('interactionCreate', async (interaction) => {
         return interaction.editReply({ content: 'ไม่พบข้อมูลงานหรือ embed ผิดพลาด' });
       }
       const embed = message.embeds[0];
-      const clientId = embed?.footer?.text;
-      if (!clientId) return interaction.editReply({ content: 'ไม่พบข้อมูลผู้ว่าจ้าง' });
-
-      if (embed.data.fields && embed.data.fields.length > 0) {
-        embed.data.fields = embed.data.fields.map(f => f.name === 'สถานะ'
-          ? { name: 'สถานะ', value: `🟡 มีผู้รับงานแล้ว: <@${interaction.user.id}>` } : f);
-      } else {
-        embed.addFields({ name: 'สถานะ', value: `🟡 มีผู้รับงานแล้ว: <@${interaction.user.id}>` });
-      }
-      await message.edit({ embeds: [embed], components: message.components });
-
-      const guild = interaction.guild;
-      const role = await guild.roles.create({ name: orderId });
-      await interaction.member.roles.add(role);
+      const clientId = orderOwners.get(orderId); // ใช้จาก orderOwners map แทน embed.footer.text
       const clientMember = await guild.members.fetch(clientId).catch(() => null);
       if (clientMember) await clientMember.roles.add(role);
-      clientRoles.set(clientId, role.id);
 
       const orderChannel = await client.channels.fetch(process.env.ORDER_CHANNEL_ID);
       const thread = await orderChannel.threads.create({
@@ -361,7 +365,7 @@ client.on('interactionCreate', async (interaction) => {
       }
       const thread = threadRefs.get(orderId);
       const message = orderMessages.get(orderId);
-      const clientId = (message && message.embeds && message.embeds.length > 0) ? message.embeds[0].footer?.text : undefined;
+      const clientId = orderOwners.get(orderId);
       if (clientId) {
         const user = await client.users.fetch(clientId);
         await user.send({
@@ -376,6 +380,7 @@ client.on('interactionCreate', async (interaction) => {
           const role = guild.roles.cache.get(roleId);
           if (member && role) await member.roles.remove(role);
           if (role) await role.delete();
+          clientRoles.delete(clientId);
         }
       }
       if (thread) await thread.delete();
@@ -383,7 +388,25 @@ client.on('interactionCreate', async (interaction) => {
         const embed = message.embeds[0];
         embed.data.fields = embed.data.fields.map(f => f.name === 'สถานะ' ? { name: 'สถานะ', value: '✅ งานนี้เสร็จสิ้นแล้ว' } : f);
         await message.edit({ embeds: [embed] });
+
+        // --- เพิ่มบันทึกงานเสร็จสิ้นลง finishedOrders ---
+        finishedOrders.push({
+          orderId,
+          ownerId: clientId,
+          embedData: embed.data,
+          finishedAt: Date.now()
+        });
+        saveFinishedOrders();
+        // --- จบเพิ่ม finishedOrders ---
       }
+      activeOrders.delete(orderId);
+      orderMessages.delete(orderId);
+      orderMessages.delete(`${orderId}_dm`);
+      orderOwners.delete(orderId);
+      saveOrderMessages();
+      saveOrderOwners();
+      // *** ไม่ต้องลดหรือ reset orderCounter ***
+      // *** ไม่ต้องแก้ไขไฟล์ orderCounter.json ตรงนี้ ***
       return interaction.reply({ content: '✅ งานเสร็จสมบูรณ์', ephemeral: true });
     }
     // ลบซ้ำออก (ประกาศไว้แล้วก่อนหน้า)
@@ -413,6 +436,48 @@ client.on('interactionCreate', async (interaction) => {
       } catch {
         await interaction.reply({ content: '❌ ไม่สามารถส่งข้อความถึงผู้สมัครได้', ephemeral: true });
       }
+    }
+
+    // เพิ่ม handler สำหรับปุ่ม "เช็คสถานะงานของฉัน"
+    if (interaction.customId === 'check_orders') {
+      const userId = interaction.user.id;
+      const embeds = [];
+      // งานที่ยังไม่เสร็จ (orderOwners + orderMessages)
+      for (const [orderId, ownerId] of orderOwners) {
+        if (ownerId === userId) {
+          const msg = orderMessages.get(orderId);
+          if (msg && msg.embeds && msg.embeds.length > 0) {
+            // Clone embed เพื่อไม่แก้ไขต้นฉบับ
+            const origEmbed = msg.embeds[0];
+            const embed = EmbedBuilder.from(origEmbed);
+            // เพิ่ม field สถานะล่าสุด
+            let status = '🕓 รอผู้รับงาน';
+            if (activeOrders.has(orderId)) status = '🟢 มีผู้รับงานแล้ว';
+            // ลบ field 'สถานะ' เดิม (ถ้ามี)
+            embed.data.fields = (embed.data.fields || []).filter(f => f.name !== 'สถานะ');
+            embed.addFields({ name: 'สถานะ', value: status, inline: false });
+            embeds.push(embed);
+          }
+        }
+      }
+      // งานที่เสร็จสิ้นใน 24 ชม. (finishedOrders)
+      const now = Date.now();
+      for (const entry of finishedOrders) {
+        if (entry.ownerId === userId && now - entry.finishedAt <= 24 * 60 * 60 * 1000) {
+          // สร้าง Embed ใหม่จาก embedData
+          const embed = EmbedBuilder.from(entry.embedData);
+          // ลบ field 'สถานะ' เดิม (ถ้ามี)
+          embed.data.fields = (embed.data.fields || []).filter(f => f.name !== 'สถานะ');
+          embed.addFields({ name: 'สถานะ', value: '✅ งานนี้เสร็จสิ้นแล้ว', inline: false });
+          // เพิ่ม timestamp เสร็จสิ้น
+          embed.setFooter({ text: `เสร็จสิ้นเมื่อ: ${new Date(entry.finishedAt).toLocaleString()}` });
+          embeds.push(embed);
+        }
+      }
+      if (embeds.length === 0) {
+        return interaction.reply({ content: '📭 คุณยังไม่มีงานที่สั่งไว้', ephemeral: true });
+      }
+      return interaction.reply({ embeds, ephemeral: true });
     }
 
     if (interaction.customId === 'check_taken') {
