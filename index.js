@@ -14,7 +14,8 @@ const client = new Client({
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
-    GatewayIntentBits.DirectMessages
+    GatewayIntentBits.DirectMessages,
+    GatewayIntentBits.GuildMembers // <-- เพิ่ม intent นี้
   ],
   partials: [Partials.Channel, Partials.Message]
 });
@@ -554,3 +555,5 @@ client.on('interactionCreate', async (interaction) => {
 
 // 11. การใช้ await interaction.reply กับ await interaction.editReply
 // - ต้องแน่ใจว่าใช้ถูก context (deferReply ก่อน editReply เท่านั้น)
+
+client.login(process.env.BOT_TOKEN);
