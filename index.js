@@ -283,6 +283,12 @@ client.on('interactionCreate', async (interaction) => {
       if (activeOrders.has(orderId)) {
         return interaction.editReply({ content: '❌ งานนี้มีคนรับไปแล้ว' });
       }
+      // --- เพิ่มดึง guild และ role ---
+      const guild = client.guilds.cache.get(interaction.guildId || process.env.GUILD_ID);
+      if (!guild) return interaction.editReply({ content: 'ไม่พบเซิร์ฟเวอร์' });
+      const role = guild.roles.cache.get(process.env.WORKER_ROLE_ID);
+      // --- จบเพิ่ม ---
+
       activeOrders.set(orderId, interaction.user.id);
       clearTimeout(orderTimers.get(orderId));
       orderTimers.delete(orderId);
@@ -292,34 +298,60 @@ client.on('interactionCreate', async (interaction) => {
         return interaction.editReply({ content: 'ไม่พบข้อมูลงานหรือ embed ผิดพลาด' });
       }
       const embed = message.embeds[0];
-      const clientId = orderOwners.get(orderId); // ใช้จาก orderOwners map แทน embed.footer.text
-      const clientMember = await guild.members.fetch(clientId).catch(() => null);
-      if (clientMember) await clientMember.roles.add(role);
+      const clientId = orderOwners.get(orderId);
 
-      const orderChannel = await client.channels.fetch(process.env.ORDER_CHANNEL_ID);
-      const thread = await orderChannel.threads.create({
-        name: `งาน ${orderId}`,
-        autoArchiveDuration: 1440,
-        type: ChannelType.PrivateThread
-      });
-      threadRefs.set(orderId, thread);
-      await thread.members.add(interaction.user.id);
-      if (clientMember) await thread.members.add(clientId);
-      await thread.members.add(process.env.ADMIN_USER_ID);
-      await thread.send('👋 ยินดีต้อนรับ! กรุณาคุยรายละเอียดงานในช่องนี้ เช่น เวลานัด เริ่มงาน ฯลฯ');
+      // --- อัปเดต embed สถานะและชื่อผู้รับงาน ---
+      embed.data.fields = (embed.data.fields || []).filter(f => f.name !== 'สถานะ' && f.name !== 'ผู้รับงาน');
+      embed.addFields(
+        { name: 'สถานะ', value: '🟢 มีผู้รับงานแล้ว', inline: false },
+        { name: 'ผู้รับงาน', value: `<@${interaction.user.id}>`, inline: false }
+      );
+      await message.edit({ embeds: [embed] });
+      saveOrderMessages();
+      // --- จบอัปเดต embed ---
 
-      const admin = await client.users.fetch(process.env.ADMIN_USER_ID);
-      await admin.send({
-        content: `📩 งาน ${orderId} มีคนรับแล้ว: <@${interaction.user.id}>`,
-        components: [new ActionRowBuilder().addComponents(
-          new ButtonBuilder().setCustomId(`confirm_${orderId}`).setLabel('✅ ยืนยันการชำระเงิน').setStyle(ButtonStyle.Success))]
-      });
+      // --- เพิ่มให้ลูกค้ายกเลิกไม่ได้หลังมีคนรับ ---
+      // (ไม่ต้องแก้ไขตรงนี้ เพราะปุ่ม cancel เช็ค activeOrders อยู่แล้ว)
+      // --- จบ ---
 
-      const user = await client.users.fetch(clientId);
-      await user.send({
-        content: `📌 งาน ${orderId} มีผู้รับแล้ว: <@${interaction.user.id}>\nกรุณาแนบหลักฐานเพื่อดำเนินการต่อ`
-        // ไม่มี components ปุ่มยกเลิกงานอีกต่อไป
-      });
+      // --- สร้างเทรดและดึงสมาชิกเข้า ---
+      try {
+        const orderChannel = await client.channels.fetch(process.env.ORDER_CHANNEL_ID);
+        const thread = await orderChannel.threads.create({
+          name: `งาน ${orderId}`,
+          autoArchiveDuration: 1440,
+          type: ChannelType.PrivateThread
+        });
+        threadRefs.set(orderId, thread);
+        await thread.members.add(interaction.user.id);
+        if (clientId) await thread.members.add(clientId);
+        await thread.members.add(process.env.ADMIN_USER_ID);
+        await thread.send('👋 ยินดีต้อนรับ! กรุณาคุยรายละเอียดงานในช่องนี้ เช่น เวลานัด เริ่มงาน ฯลฯ');
+      } catch (err) {
+        // ถ้า error ให้แจ้งใน reply
+        return interaction.editReply({ content: 'เกิดข้อผิดพลาดในการสร้างเทรดหรือดึงสมาชิกเข้า' });
+      }
+      // --- จบเทรด ---
+
+      // --- แจ้งแอดมินและลูกค้า ---
+      try {
+        const admin = await client.users.fetch(process.env.ADMIN_USER_ID);
+        await admin.send({
+          content: `📩 งาน ${orderId} มีคนรับแล้ว: <@${interaction.user.id}>`,
+          components: [new ActionRowBuilder().addComponents(
+            new ButtonBuilder().setCustomId(`confirm_${orderId}`).setLabel('✅ ยืนยันการชำระเงิน').setStyle(ButtonStyle.Success))]
+        });
+
+        if (clientId) {
+          const user = await client.users.fetch(clientId);
+          await user.send({
+            content: `📌 งาน ${orderId} มีผู้รับแล้ว: <@${interaction.user.id}>\nกรุณาแนบหลักฐานเพื่อดำเนินการต่อ`
+          });
+        }
+      } catch (err) {
+        // ไม่ต้อง throw error ให้ไปต่อ
+      }
+      // --- จบแจ้งเตือน ---
 
       return interaction.editReply({ content: `✅ รับงาน ${orderId} แล้ว`, ephemeral: true });
     }
@@ -548,7 +580,7 @@ client.on('interactionCreate', async (interaction) => {
 
       // Embed สำหรับ worker channel (งานว่าง)
       const workerEmbed = new EmbedBuilder()
-        .setTitle(`🎉 งานใหม่จาก ${interaction.user.username}`)
+        .setTitle(`🎉 งานใหม่จาก <@${interaction.user.id}>`)
         .setDescription(`ประเภทงาน: ${jobType}\nรายละเอียด: ${jobDetail}`)
         .setColor(0x00AE86)
         .setFooter({ text: orderId })
@@ -569,7 +601,10 @@ client.on('interactionCreate', async (interaction) => {
         const dmMsg = await user.send({ embeds: [workerEmbed], components: [cancelRow] });
         orderMessages.set(orderId, workerMsg); // สำหรับ worker channel (งานว่าง)
         orderMessages.set(`${orderId}_dm`, dmMsg); // สำหรับ DM ลูกค้า (ยกเลิก)
+        // --- เพิ่ม saveOrderOwners() ตรงนี้ ---
         saveOrderMessages();
+        saveOrderOwners();
+        // --- จบเพิ่ม ---
         // แจ้งลูกค้าด้วย embed แบบ ephemeral (เห็นคนเดียว)
         await interaction.reply({
           embeds: [
@@ -582,7 +617,10 @@ client.on('interactionCreate', async (interaction) => {
         });
       } catch {
         orderMessages.set(orderId, workerMsg);
+        // --- เพิ่ม saveOrderOwners() ตรงนี้ ---
         saveOrderMessages();
+        saveOrderOwners();
+        // --- จบเพิ่ม ---
         await interaction.reply({
           embeds: [
             new EmbedBuilder()
@@ -660,3 +698,13 @@ client.on('interactionCreate', async (interaction) => {
 // - ต้องแน่ใจว่าใช้ถูก context (deferReply ก่อน editReply เท่านั้น)
 
 client.login(process.env.BOT_TOKEN);
+
+// เพิ่ม global error handler สำหรับ client
+client.on('error', (err) => {
+  console.error('Discord client error:', err);
+});
+
+// เพิ่ม process-level handler สำหรับ unhandled promise rejections
+process.on('unhandledRejection', (reason, promise) => {
+  console.error('Unhandled Rejection at:', promise, 'reason:', reason);
+});
