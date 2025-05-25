@@ -277,8 +277,12 @@ client.on('interactionCreate', async (interaction) => {
       const clientId = embed?.footer?.text;
       if (!clientId) return interaction.editReply({ content: 'ไม่พบข้อมูลผู้ว่าจ้าง' });
 
-      embed.data.fields = embed.data.fields.map(f => f.name === 'สถานะ'
-        ? { name: 'สถานะ', value: `🟡 มีผู้รับงานแล้ว: <@${interaction.user.id}>` } : f);
+      if (embed.data.fields && embed.data.fields.length > 0) {
+        embed.data.fields = embed.data.fields.map(f => f.name === 'สถานะ'
+          ? { name: 'สถานะ', value: `🟡 มีผู้รับงานแล้ว: <@${interaction.user.id}>` } : f);
+      } else {
+        embed.addFields({ name: 'สถานะ', value: `🟡 มีผู้รับงานแล้ว: <@${interaction.user.id}>` });
+      }
       await message.edit({ embeds: [embed], components: message.components });
 
       const guild = interaction.guild;
@@ -482,7 +486,8 @@ client.on('interactionCreate', async (interaction) => {
         .setTitle(`🎉 งานใหม่จาก ${interaction.user.username}`)
         .setDescription(`ประเภทงาน: ${jobType}\nรายละเอียด: ${jobDetail}`)
         .setColor(0x00AE86)
-        .setFooter({ text: orderId });
+        .setFooter({ text: orderId })
+        .addFields({ name: 'สถานะ', value: '🕓 รอผู้รับงาน', inline: false });
 
       const workerRow = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(`accept_${orderId}`).setLabel('✅ รับงานนี้').setStyle(ButtonStyle.Success)
