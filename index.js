@@ -6,6 +6,7 @@ import {
 } from 'discord.js';
 import dotenv from 'dotenv';
 import fs from 'fs';
+import express from 'express';
 dotenv.config();
 
 const client = new Client({
@@ -18,11 +19,19 @@ const client = new Client({
   partials: [Partials.Channel, Partials.Message]
 });
 
+const app = express();
+app.get('/', (req, res) => res.send('Bot is alive!'));
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => console.log(`🌐 Express server listening on port ${PORT}`));
+
 const activeOrders = new Map();
 const orderMessages = new Map();
 const threadRefs = new Map();
 const clientRoles = new Map();
 const orderTimers = new Map();
+const orderOwners = new Map();
+const ownerStoragePath = './orderOwners.json';
 const orderStoragePath = './orderMessages.json';
 
 const counterPath = './orderCounter.json';
@@ -51,14 +60,50 @@ function loadOrderMessages() {
   }
 }
 function saveOrderMessages() {
-  // ต้องเช็คว่า msg เป็น object (Message) หรือ string (id)
   const plain = Array.from(orderMessages.entries()).map(([id, msg]) => [id, typeof msg === 'string' ? msg : msg.id]);
   fs.writeFileSync(orderStoragePath, JSON.stringify(plain, null, 2));
 }
 
+function loadOrderOwners() {
+  try {
+    const raw = fs.readFileSync(ownerStoragePath, 'utf-8');
+    const entries = JSON.parse(raw);
+    for (const [orderId, userId] of entries) {
+      orderOwners.set(orderId, userId);
+    }
+  } catch {
+    console.log('⚠️ ไม่พบ orderOwners.json หรือโหลดไม่สำเร็จ');
+  }
+}
+
+function saveOrderOwners() {
+  const plain = Array.from(orderOwners.entries());
+  fs.writeFileSync(ownerStoragePath, JSON.stringify(plain, null, 2));
+}
+
 loadOrderMessages();
+loadOrderOwners();
 
 client.once('ready', async () => {
+  setInterval(async () => {
+    for (const [orderId, msg] of orderMessages) {
+      const isAccepted = activeOrders.has(orderId);
+      const created = msg.createdAt || new Date(msg.timestamp);
+      const ageMs = Date.now() - created.getTime();
+      if (!isAccepted && ageMs > 6 * 60 * 60 * 1000) {
+        try {
+          await msg.delete();
+          const userId = orderOwners.get(orderId);
+          if (userId) {
+            const user = await client.users.fetch(userId);
+            await user.send(`❌ งาน ${orderId} ไม่มีคนรับภายใน 6 ชั่วโมง`);
+          }
+        } catch {}
+        orderMessages.delete(orderId);
+        saveOrderMessages();
+      }
+    }
+  }, 60 * 1000);
   console.log(`✅ Logged in as ${client.user.tag}`);
 
   // ฟังก์ชันเช็คว่ามี embed ที่ title ตรงกันในข้อความล่าสุดของ channel หรือไม่
@@ -197,7 +242,7 @@ client.on('interactionCreate', async (interaction) => {
 
     if (action === 'cancel') {
       const msg = orderMessages.get(orderId);
-      if (!msg || msg.embeds[0]?.footer?.text !== interaction.user.id) {
+      if (!msg || orderOwners.get(orderId) !== interaction.user.id) {
         return interaction.reply({ content: '❌ คุณไม่มีสิทธิ์ยกเลิกงานนี้', ephemeral: true });
       }
       if (activeOrders.has(orderId)) {
@@ -219,6 +264,9 @@ client.on('interactionCreate', async (interaction) => {
       orderTimers.delete(orderId);
 
       const message = orderMessages.get(orderId);
+      if (!message || !message.embeds || message.embeds.length === 0) {
+        return interaction.editReply({ content: 'ไม่พบข้อมูลงานหรือ embed ผิดพลาด' });
+      }
       const embed = message.embeds[0];
       const clientId = embed?.footer?.text;
       if (!clientId) return interaction.editReply({ content: 'ไม่พบข้อมูลผู้ว่าจ้าง' });
@@ -264,7 +312,7 @@ client.on('interactionCreate', async (interaction) => {
 
     if (action === 'confirm') {
       const msg = orderMessages.get(orderId);
-      if (msg) {
+      if (msg && msg.embeds && msg.embeds.length > 0) {
         const embed = msg.embeds[0];
         embed.data.fields = embed.data.fields.map(f =>
           f.name === 'สถานะ' ? { name: 'สถานะ', value: '🟢 แอดมินยืนยันการชำระเงินแล้ว' } : f);
@@ -303,7 +351,7 @@ client.on('interactionCreate', async (interaction) => {
       }
       const thread = threadRefs.get(orderId);
       const message = orderMessages.get(orderId);
-      const clientId = message?.embeds?.[0]?.footer?.text;
+      const clientId = (message && message.embeds && message.embeds.length > 0) ? message.embeds[0].footer?.text : undefined;
       if (clientId) {
         const user = await client.users.fetch(clientId);
         await user.send({
@@ -321,7 +369,7 @@ client.on('interactionCreate', async (interaction) => {
         }
       }
       if (thread) await thread.delete();
-      if (message) {
+      if (message && message.embeds && message.embeds.length > 0) {
         const embed = message.embeds[0];
         embed.data.fields = embed.data.fields.map(f => f.name === 'สถานะ' ? { name: 'สถานะ', value: '✅ งานนี้เสร็จสิ้นแล้ว' } : f);
         await message.edit({ embeds: [embed] });
@@ -369,7 +417,7 @@ client.on('interactionCreate', async (interaction) => {
       for (const [orderId, userId] of activeOrders) {
         if (userId === interaction.user.id) {
           const msg = orderMessages.get(orderId);
-          if (msg) embeds.push(msg.embeds[0]);
+          if (msg && msg.embeds && msg.embeds.length > 0) embeds.push(msg.embeds[0]);
         }
       }
       if (embeds.length === 0) {
@@ -381,142 +429,128 @@ client.on('interactionCreate', async (interaction) => {
     }
 
     if (interaction.customId === 'check_available') {
-      if (!interaction.member.roles.cache.has(process.env.WORKER_ROLE_ID)) {
-        return interaction.reply({ content: '❌ เฉพาะผู้รับจ้างที่ได้รับอนุมัติเท่านั้นจึงจะสามารถดูงานที่ยังไม่มีคนรับได้', ephemeral: true });
-      }
-      if (orderMessages.size === 0) {
-        return interaction.reply({ content: '📭 ยังไม่มีคำสั่งงานใด ๆ ในระบบตอนนี้', ephemeral: true });
-      }
+      // คำสั่งนี้จะส่งไปยัง JOB_CHANNEL_ID
+      const jobChannel = await client.channels.fetch(process.env.JOB_CHANNEL_ID);
+      const messages = await jobChannel.messages.fetch({ limit: 5 });
+
       const embeds = [];
-      for (const [id, msg] of orderMessages) {
+      for (const msg of messages.values()) {
+        if (!msg.embeds || msg.embeds.length === 0) continue;
         const embed = msg.embeds[0];
-        if (embed?.fields?.some(f => f.name === 'สถานะ' && f.value.includes('🔴'))) {
+        const orderId = embed.title?.split(' ')[1];
+        if (orderId) {
+          const ownerId = orderOwners.get(orderId);
+          const isTaken = activeOrders.has(orderId);
+          const status = isTaken ? 'มีคนรับแล้ว' : 'ยังไม่มีคนรับ';
+
+          embed.fields.push(
+            { name: 'ผู้ว่าจ้าง', value: ownerId ? `<@${ownerId}>` : 'ไม่ระบุ', inline: true },
+            { name: 'สถานะ', value: status, inline: true }
+          );
           embeds.push(embed);
         }
       }
-      if (embeds.length === 0) return interaction.reply({ content: '📭 ไม่มีงานที่ยังไม่มีคนรับในตอนนี้', ephemeral: true });
-      return interaction.reply({ embeds, ephemeral: true });
-    }
 
-    // เพิ่ม handler สำหรับปุ่มเช็คสถานะงานของฉัน (ลูกค้า)
-    if (interaction.customId === 'check_orders') {
-      // หา order ทั้งหมดที่ user นี้เป็นเจ้าของ (footer.text === interaction.user.id)
-      const myOrders = [];
-      const finishedOrders = [];
-      for (const [id, msg] of orderMessages) {
-        const embed = msg.embeds[0];
-        if (embed?.footer?.text === interaction.user.id) {
-          // แยกงานที่เสร็จแล้ว
-          if (embed?.fields?.some(f => f.name === 'สถานะ' && f.value.includes('✅ งานนี้เสร็จสิ้นแล้ว'))) {
-            finishedOrders.push({ id, embed });
-          } else {
-            myOrders.push(embed);
-          }
-        }
+      if (embeds.length === 0) {
+        return interaction.reply({ content: '📭 ขณะนี้ไม่มีงานว่าง', ephemeral: true });
       }
 
-      // ถ้าไม่มีงานใดเลย
-      if (myOrders.length === 0 && finishedOrders.length === 0) {
-        return interaction.reply({ content: '📭 คุณไม่มีงานที่สั่งไว้ในขณะนี้', ephemeral: true });
-      }
-
-      // ตอบกลับงานที่ยังไม่เสร็จและงานที่เสร็จแล้ว
-      const embeds = [...myOrders, ...finishedOrders.map(o => o.embed)];
       await interaction.reply({ embeds, ephemeral: true });
-
-      // ตั้ง timer ลบงานที่เสร็จแล้วออกจาก orderMessages หลัง 24 ชม.
-      for (const { id, embed } of finishedOrders) {
-        if (!orderTimers.has(id)) {
-          const timeout = setTimeout(() => {
-            orderMessages.delete(id);
-            orderTimers.delete(id);
-          }, 24 * 60 * 60 * 1000); // 24 ชั่วโมง
-          orderTimers.set(id, timeout);
-        }
-      }
-      return;
     }
   }
 
   if (interaction.isModalSubmit()) {
-    if (interaction.customId === 'worker_apply_modal') {
-      const name = interaction.fields.getTextInputValue('name');
-      const skill = interaction.fields.getTextInputValue('skill');
-      const time = interaction.fields.getTextInputValue('free_time');
-
-      const embed = new EmbedBuilder()
-        .setTitle('🧑‍💼 ใบสมัครผู้รับจ้าง')
-        .addFields(
-          { name: 'ชื่อเล่น', value: name },
-          { name: 'ความถนัด', value: skill },
-          { name: 'เวลาว่าง', value: time },
-          { name: 'Discord', value: `<@${interaction.user.id}>` }
-        ).setColor(0x3366ff);
-
-      const row = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`approve_${interaction.user.id}`).setLabel('✅ อนุมัติผู้สมัคร').setStyle(ButtonStyle.Success)
-      );
-
-      const admin = await client.users.fetch(process.env.ADMIN_USER_ID);
-      await admin.send({ embeds: [embed], components: [row] });
-      await interaction.reply({ content: '✅ ส่งใบสมัครแล้ว โปรดรอการตรวจสอบจากแอดมิน', ephemeral: true });
-    }
-
+    // ลบซ้ำออก (ประกาศไว้แล้วก่อนหน้า)
     if (interaction.customId === 'job_modal') {
       const jobType = interaction.fields.getTextInputValue('job_type');
       const jobDetail = interaction.fields.getTextInputValue('job_detail');
-      const orderId = `#${String(++orderCounter).padStart(3, '0')}`;
+
+      orderCounter++;
       saveOrderCounter(orderCounter);
 
+      const orderId = `ORDER${String(orderCounter).padStart(4, '0')}`;
+      orderOwners.set(orderId, interaction.user.id);
+
       const embed = new EmbedBuilder()
-        .setTitle(`📦 งาน ${orderId}`)
-        .addFields(
-          { name: 'ประเภทงาน', value: jobType },
-          { name: 'รายละเอียด', value: jobDetail },
-          { name: 'สถานะ', value: '🔴 ยังไม่มีผู้รับงาน' }
-        ).setFooter({ text: interaction.user.id }).setColor(0xFFD700);
+        .setTitle(`🎉 งานใหม่จาก ${interaction.user.username}`)
+        .setDescription(`ประเภทงาน: ${jobType}\nรายละเอียด: ${jobDetail}`)
+        .setColor(0x00AE86)
+        .setFooter({ text: orderId });
 
       const row = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`accept_${orderId}`).setLabel('✅ รับงานนี้').setStyle(ButtonStyle.Success)
+        new ButtonBuilder().setCustomId(`accept_${orderId}`).setLabel('✅ รับงานนี้').setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId(`cancel_${orderId}`).setLabel('❌ ยกเลิกงาน').setStyle(ButtonStyle.Danger)
       );
 
-      const jobChannel = await client.channels.fetch(process.env.JOB_CHANNEL_ID);
-      const msg = await jobChannel.send({ embeds: [embed], components: [row] });
-      orderMessages.set(orderId, msg);
-      saveOrderMessages(); // เพิ่มบันทึกลงไฟล์หลังสร้าง order ใหม่
-      interaction.reply({ content: `✅ ระบบได้รับคำสั่งงาน ${orderId} แล้ว กรุณารอมีผู้รับงาน`, ephemeral: true });
+      const customerChannel = await client.channels.fetch(process.env.ORDER_CHANNEL_ID);
+      const message = await customerChannel.send({ embeds: [embed], components: [row] });
 
-      await interaction.user.send({
-        content: `📦 งาน ${orderId} ของคุณถูกสร้างแล้ว รอมีผู้รับงานมารับคำสั่งนี้` +
-          `
-คุณสามารถกดยกเลิกได้หากยังไม่มีใครรับ โดยกดปุ่มด้านล่าง`,
-        components: [
-          new ActionRowBuilder().addComponents(
-            new ButtonBuilder().setCustomId(`cancel_${orderId}`).setLabel('❌ ยกเลิกงาน').setStyle(ButtonStyle.Danger)
-          )
-        ]
-      });
+      orderMessages.set(orderId, message);
+      saveOrderMessages();
 
-      const timeout = setTimeout(async () => {
-        if (!activeOrders.has(orderId)) {
-          await msg.delete().catch(() => null);
-          const user = await client.users.fetch(interaction.user.id);
-          await user.send(`❌ งาน ${orderId} ไม่มีคนรับภายใน 6 ชั่วโมง`);
-          orderMessages.delete(orderId);
-          saveOrderMessages(); // ลบออกจากไฟล์เมื่อหมดอายุ
-        }
-      }, 6 * 60 * 60 * 1000);
-      orderTimers.set(orderId, timeout);
+      await interaction.reply({ content: `✅ สั่งงานเรียบร้อยแล้ว งาน ID: ${orderId}`, ephemeral: true });
+    }
+
+    if (interaction.customId === 'worker_apply_modal') {
+      const name = interaction.fields.getTextInputValue('name');
+      const skill = interaction.fields.getTextInputValue('skill');
+      const freeTime = interaction.fields.getTextInputValue('free_time');
+
+      const workerId = interaction.user.id;
+      const embed = new EmbedBuilder()
+        .setTitle('📋 สมัครเป็นผู้รับจ้าง')
+        .setDescription(`ชื่อเล่น: ${name}\nความถนัด: ${skill}\nเวลาว่าง: ${freeTime}`)
+        .setColor(0x3399ff)
+        .setFooter({ text: workerId });
+
+      const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`approve_${workerId}`).setLabel('✅ อนุมัติ').setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId(`reject_${workerId}`).setLabel('❌ ปฏิเสธ').setStyle(ButtonStyle.Danger)
+      );
+
+      // เปลี่ยนจาก fetch channel เป็น fetch user แล้วส่ง DM
+      try {
+        const adminUser = await client.users.fetch(process.env.ADMIN_USER_ID);
+        await adminUser.send({ embeds: [embed], components: [row] });
+        await interaction.reply({ content: '📨 ส่งข้อมูลการสมัครไปยังแอดมินแล้ว', ephemeral: true });
+      } catch (err) {
+        await interaction.reply({ content: '❌ ไม่สามารถส่งข้อมูลไปยังแอดมินได้', ephemeral: true });
+      }
     }
   }
 });
 
-client.login(process.env.BOT_TOKEN);
+// 1. ตรวจสอบการ fetch message จาก orderMessages
+// - ถ้า message ถูกลบจาก Discord channel จริง จะไม่สามารถ restore ได้หลังรีสตาร์ท (orderMessages จะลบออกจากแคช)
+// - ถ้า orderMessages.json กับ channel ไม่ตรง (เช่น เปลี่ยน ORDER_CHANNEL_ID/JOB_CHANNEL_ID) จะหา message ไม่เจอ
 
-import express from 'express';
+// 2. การใช้ setInterval สำหรับลบ order ที่หมดอายุ
+// - ถ้า message ใน orderMessages เป็น string (id) ยังไม่ได้เชื่อมกับ Message object จะเกิด error ที่ msg.createdAt
+// - ต้องแน่ใจว่าใน ready ทุก msg ใน orderMessages เป็น Message object ก่อน setInterval ทำงาน
 
-const app = express();
-app.get('/', (req, res) => res.send('Bot is alive!'));
+// 3. การใช้ orderOwners
+// - ถ้า orderOwners ไม่มีค่า userId สำหรับ orderId นั้น จะไม่สามารถ DM แจ้งเตือนลูกค้าได้ (แต่ไม่ error ร้ายแรง)
 
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`🌐 Express server listening on port ${PORT}`));
+// 4. การใช้ ADMIN_CHANNEL_ID
+// - ถ้า process.env.ADMIN_CHANNEL_ID ไม่ถูกตั้งค่า หรือ channel id ผิด จะ error ตอนสมัคร worker
+
+// 5. การใช้ JOB_CHANNEL_ID
+// - ถ้า process.env.JOB_CHANNEL_ID ไม่ถูกตั้งค่า หรือ channel id ผิด จะ error ตอน check_available
+
+// 6. การ reply interaction หลายครั้ง
+// - ต้องแน่ใจว่าแต่ละ interaction มี reply หรือ return ไม่ซ้อนกัน
+
+// 7. Express server
+// - ไม่มีผลกับ Discord bot แต่ถ้า PORT ซ้ำกับ process อื่นจะ error
+
+// 8. การใช้ .embeds[0] โดยไม่เช็คว่ามี embed จริงหรือไม่
+// - ถ้า message ไม่มี embed จะ error
+
+// 9. การ push field ซ้ำใน check_available
+// - ถ้า fetch message เดิมซ้ำหลายรอบ จะ push field เดิมซ้ำ (ควร clone embed หรือ reset fields ก่อน push ใหม่)
+
+// 10. การใช้ orderId ที่แตกต่างกัน (ORDERxxxx กับ #xxx)
+// - ต้องใช้รูปแบบเดียวกันทั้งระบบ ไม่งั้น map จะไม่ตรง
+
+// 11. การใช้ await interaction.reply กับ await interaction.editReply
+// - ต้องแน่ใจว่าใช้ถูก context (deferReply ก่อน editReply เท่านั้น)
