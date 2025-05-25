@@ -298,7 +298,7 @@ client.on('interactionCreate', async (interaction) => {
               msg.components[0].components.map(btn =>
                 btn.customId === `accept_${orderId}`
                   ? ButtonBuilder.from(btn).setDisabled(true)
-                  : btn
+                  : ButtonBuilder.from(btn)
               )
             );
             await msg.edit({ components: [row] });
@@ -320,7 +320,8 @@ client.on('interactionCreate', async (interaction) => {
         if (!message || !message.embeds || message.embeds.length === 0) {
           return interaction.editReply({ content: 'ไม่พบข้อมูลงานหรือ embed ผิดพลาด' });
         }
-        const embed = message.embeds[0];
+        // --- แก้ไขตรงนี้: ใช้ EmbedBuilder.from() ---
+        const embed = EmbedBuilder.from(message.embeds[0]);
         const clientId = orderOwners.get(orderId);
 
         // --- อัปเดต embed สถานะและชื่อผู้รับงาน ---
